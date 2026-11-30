@@ -172,6 +172,17 @@ final class GmailSkippedMessageTest extends KernelTestCase
     }
 
     /**
+     * A 401 is about the grant, not the message. Writing it off as unfetchable
+     * means plMail never asks Gmail for it again.
+     */
+    public function testAMessageRefusedForTheGrantIsNotWrittenOff(): void
+    {
+        $this->handle([], to: '', status: 401);
+
+        self::assertSame(0, $this->skipped->countForAccount($this->account), 'not recorded as unfetchable');
+    }
+
+    /**
      * Declined once is not declined for good. A message recorded under the
      * old rule — which dropped anything whose headers did not name this
      * account — is stored when it is next looked at, and its record goes.
@@ -558,6 +569,50 @@ final class GmailSkippedMessageTest extends KernelTestCase
         $this->handle(['INBOX'], to: 'me@work.test', deliveredTo: 'gmail@example.test');
 
         self::assertSame(0, $this->storedCount());
+    }
+
+    // ── a second account connected as the Gmail address ─────────────────────
+
+    /**
+     * An iCloud account added under the Gmail address, because the Apple ID
+     * is that address. Gmail stamps its own address into Delivered-To, so this
+     * is the Gmail account's own mail, not mail Gmail collected for iCloud.
+     */
+    public function testMailToTheGmailAddressStaysOnGmailWhenAnotherAccountHasThatAddress(): void
+    {
+        $icloud           = $this->seedImapSibling();
+        $icloud->name     = 'iCloud';
+        $icloud->email    = (string) $this->account->email;
+        $icloud->imapHost = 'imap.mail.me.com';
+        $this->em->flush();
+
+        $this->handle(['INBOX'], to: (string) $this->account->email, deliveredTo: (string) $this->account->email);
+
+        $stored = $this->em->getRepository(Message::class)->findOneBy(['gmailId' => self::GMAIL_ID]);
+
+        self::assertNotNull($stored);
+        self::assertSame($this->account, $stored->account, 'filed under the Gmail account, not the iCloud one');
+        self::assertNull($stored->gmailCarrierAccount);
+    }
+
+    /**
+     * Turning Gmailify attribution off does not work around the same-address
+     * sibling: the resolver still names the sibling, so the Gmail account
+     * declines its own mail.
+     */
+    public function testMailToTheGmailAddressIsNotDeclinedWhenGmailifyIsOff(): void
+    {
+        $icloud           = $this->seedImapSibling();
+        $icloud->name     = 'iCloud';
+        $icloud->email    = (string) $this->account->email;
+        $icloud->imapHost = 'imap.mail.me.com';
+        $this->account->gmailifyEnabled = false;
+        $this->em->flush();
+
+        $this->handle(['INBOX'], to: (string) $this->account->email, deliveredTo: (string) $this->account->email);
+
+        self::assertSame(1, $this->storedCount(), 'stored on Gmail, not declined');
+        self::assertSame(0, $this->skipped->countForAccount($this->account));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
